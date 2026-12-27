@@ -3,9 +3,10 @@
 #include <mod/logger.h>
 #include <plugin-sdk/game_sa/Events.h>
 #include <plugin-sdk/game_sa/base/Timer.h>
+#include <plugin-sdk/game_sa/engine/Markers.h>
+#include <plugin-sdk/game_sa/engine/Messages.h>
 #include <plugin-sdk/game_sa/engine/MobileMenu.h>
 #include <plugin-sdk/game_sa/utils/OpcodeCaller.h>
-#include <plugin-sdk/renderware/imgui/imgui_impl_renderware.h>
 #include <cstdio>
 #include <cstring>
 
@@ -36,14 +37,20 @@ void Go(State s) { state = s; stateStart = Now(); }
 void Fade(int dir) { Command<0x016A>(1000, dir); }  // 0 = out, 1 = in
 void Control(bool on) { Command<0x01B4>(0, on ? 1 : 0); }
 
-// Red checkpoint cylinder. It stays until deleted, so only change it when the target changes.
-int checkpoint;
+// Which spot should have the short red cylinder. Drawn by DrawMarker().
 const Spot *shown;
-void ShowCheckpoint(const Spot *s, float radius = 0.0f) {
-    if (s == shown) return;
-    if (shown) Command<0x06D6>(checkpoint);
+float shownSize;
+void ShowCheckpoint(const Spot *s, float size = 0.0f) {
     shown = s;
-    if (s) Command<0x06D5>(2, s->x, s->y, s->z - 1.0f, s->x, s->y, s->z - 1.0f, radius, &checkpoint);
+    shownSize = size;
+}
+
+// The marker must be placed every frame, while the game runs its scripts
+void DrawMarker() {
+    if (!shown) return;
+    CVector pos(shown->x, shown->y, shown->z - 1.0f);
+    C3dMarkers::PlaceMarkerSet(shown == &PICKUP ? 0x4D470001 : 0x4D470002, MARKER3D_CYLINDER, pos, shownSize,
+                               255, 0, 0, 100, 2048, 0.1f, 0);
 }
 
 void RemoveBlip() {
@@ -201,23 +208,42 @@ void Reset() {  // new game or loaded save: old handles are no longer valid
     hud[0] = 0;
 }
 
-void Draw() {
-    if (!hud[0] || gMobileMenu.screenStack.Count() > 0 || gMobileMenu.pendingScreen) return;
-    const ImVec2 screen = ImGui::GetIO().DisplaySize;
-    const float size = screen.y / 28.0f;
-    ImFont *font = ImGui::GetFont();
-    const ImVec2 area = font->CalcTextSizeA(size, 100000.0f, 0.0f, hud);
-    const ImVec2 pos((screen.x - area.x) * 0.5f, screen.y * 0.78f);
-    ImDrawList *list = ImGui::GetForegroundDrawList();
-    list->AddText(font, size, ImVec2(pos.x + 2, pos.y + 2), IM_COL32(0, 0, 0, 255), hud);
-    list->AddText(font, size, pos, IM_COL32(255, 255, 255, 255), hud);
+// Shows hud[] as a game subtitle, in the game's own font
+void ShowText() {
+    static char last[sizeof(hud)];
+    static GxtChar text[200];  // the game keeps a pointer to this
+    static unsigned sentAt;
+    if (!hud[0]) {
+        if (last[0]) CMessages::ClearThisPrint(text);
+        last[0] = 0;
+        return;
+    }
+    if (!strcmp(last, hud) && Now() - sentAt < 1000) return;
+    if (last[0]) CMessages::ClearThisPrint(text);
+    strcpy(last, hud);
+    sentAt = Now();
+
+    char ascii[200];
+    size_t n = 0;
+    for (const char *c = hud; *c && n + 4 < sizeof(ascii); ++c) {  // the game uses ~n~ for new lines
+        if (*c == '\n') { memcpy(ascii + n, "~n~", 3); n += 3; }
+        else ascii[n++] = *c;
+    }
+    ascii[n] = 0;
+    AsciiToGxtChar(ascii, text);
+    CMessages::AddMessageJumpQ("MGOODS", text, 1500, 0, false);
+}
+
+void Update() {
+    Tick();
+    ShowText();
 }
 }  // namespace
 
 ON_MOD_LOAD() {
     logger->SetTag("MixedGoods");
-    ImGui_ImplRenderWare_Init(Draw);
-    Events::gameProcessEvent += Tick;
+    Events::gameProcessEvent += Update;
+    Events::processScriptsEvent += DrawMarker;
     Events::reInitGameEvent += Reset;
     Events::initGameEvent += Reset;
     logger->Info("Mixed Goods Delivery loaded");
