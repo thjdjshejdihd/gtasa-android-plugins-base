@@ -3,11 +3,9 @@
 #include <mod/logger.h>
 #include <plugin-sdk/game_sa/Events.h>
 #include <plugin-sdk/game_sa/base/Timer.h>
-#include <plugin-sdk/game_sa/engine/Font.h>
-#include <plugin-sdk/game_sa/engine/Markers.h>
 #include <plugin-sdk/game_sa/engine/MobileMenu.h>
-#include <plugin-sdk/game_sa/engine/RsGlobal.h>
 #include <plugin-sdk/game_sa/utils/OpcodeCaller.h>
+#include <plugin-sdk/renderware/imgui/imgui_impl_renderware.h>
 #include <cstdio>
 #include <cstring>
 
@@ -38,10 +36,14 @@ void Go(State s) { state = s; stateStart = Now(); }
 void Fade(int dir) { Command<0x016A>(1000, dir); }  // 0 = out, 1 = in
 void Control(bool on) { Command<0x01B4>(0, on ? 1 : 0); }
 
-// The game's red cylinder. It has to be placed again every frame.
-void Marker(unsigned id, const Spot &s, float size) {
-    CVector pos(s.x, s.y, s.z - 1.0f);
-    C3dMarkers::PlaceMarkerSet(id, MARKER3D_CYLINDER, pos, size, 255, 0, 0, 100, 2048, 0.1f, 0);
+// Red checkpoint cylinder. It stays until deleted, so only change it when the target changes.
+int checkpoint;
+const Spot *shown;
+void ShowCheckpoint(const Spot *s, float radius = 0.0f) {
+    if (s == shown) return;
+    if (shown) Command<0x06D6>(checkpoint);
+    shown = s;
+    if (s) Command<0x06D5>(2, s->x, s->y, s->z - 1.0f, s->x, s->y, s->z - 1.0f, radius, &checkpoint);
 }
 
 void RemoveBlip() {
@@ -80,6 +82,7 @@ void Start() {
 }
 
 void Cleanup(bool deleteTruck) {
+    ShowCheckpoint(nullptr);
     RemoveBlip();
     if (Command<0x03CA>(box)) {
         if (deleteTruck) Command<0x0108>(box);
@@ -113,8 +116,9 @@ void Tick() {
     switch (state) {
     case IDLE:
         if (!pickupBlip) Command<0x02A8>(PICKUP.x, PICKUP.y, PICKUP.z, 51, &pickupBlip);  // truck icon
-        Marker(0x4D470001, PICKUP, 2.0f);
+        ShowCheckpoint(&PICKUP, 2.0f);
         if (Command<0x0102>(ped, PICKUP.x, PICKUP.y, PICKUP.z, 2.0f, 2.0f, 2.0f, 0)) {
+            ShowCheckpoint(nullptr);
             Control(false);
             Fade(0);
             Go(FADE_OUT);
@@ -136,6 +140,7 @@ void Tick() {
         }
         const unsigned left = (deadline - now) / 1000;
         if (!Command<0x00DB>(ped, truck)) {
+            ShowCheckpoint(nullptr);
             if (!away) {
                 away = true;
                 leftAt = now;
@@ -158,7 +163,7 @@ void Tick() {
         snprintf(hud, sizeof(hud), "Deliver these mixed goods quickly and safely to the destination.\nTime Remaining: %u:%02u",
                  left / 60, left % 60);
         const Spot &d = DROPS[drop];
-        Marker(0x4D470002, d, 4.0f);
+        ShowCheckpoint(&d, 4.0f);
         if (Command<0x0103>(ped, d.x, d.y, d.z, 4.0f, 4.0f, 4.0f, 0)) {
             Control(false);
             Command<0x0A30>(truck);
@@ -192,39 +197,26 @@ void Tick() {
 void Reset() {  // new game or loaded save: old handles are no longer valid
     state = IDLE;
     truck = box = blip = pickupBlip = 0;
+    shown = nullptr;
     hud[0] = 0;
 }
 
-// Drawn with the game's own menu font
 void Draw() {
     if (!hud[0] || gMobileMenu.screenStack.Count() > 0 || gMobileMenu.pendingScreen) return;
-    const float w = static_cast<float>(RsGlobal.maximumWidth);
-    const float h = static_cast<float>(RsGlobal.maximumHeight);
-    char text[200];
-    size_t n = 0;
-    for (const char *c = hud; *c && n + 4 < sizeof(text); ++c) {  // the game uses ~n~ for new lines
-        if (*c == '\n') { memcpy(text + n, "~n~", 3); n += 3; }
-        else text[n++] = *c;
-    }
-    text[n] = 0;
-
-    CFont::SetFontStyle(FONT_MENU);
-    CFont::SetScale(h / 448.0f * 0.7f);
-    CFont::SetProportional(1);
-    CFont::SetBackground(0, 0);
-    CFont::SetOrientation(ALIGN_CENTER);
-    CFont::SetCentreSize(w * 0.8f);
-    CFont::SetDropColor(CRGBA(0, 0, 0, 255));
-    CFont::SetEdge(2);
-    CFont::SetColor(CRGBA(255, 255, 255, 255));
-    CFont::PrintString(w * 0.5f, h * 0.76f, text);
-    CFont::RenderFontBuffer();
+    const ImVec2 screen = ImGui::GetIO().DisplaySize;
+    const float size = screen.y / 28.0f;
+    ImFont *font = ImGui::GetFont();
+    const ImVec2 area = font->CalcTextSizeA(size, 100000.0f, 0.0f, hud);
+    const ImVec2 pos((screen.x - area.x) * 0.5f, screen.y * 0.78f);
+    ImDrawList *list = ImGui::GetForegroundDrawList();
+    list->AddText(font, size, ImVec2(pos.x + 2, pos.y + 2), IM_COL32(0, 0, 0, 255), hud);
+    list->AddText(font, size, pos, IM_COL32(255, 255, 255, 255), hud);
 }
 }  // namespace
 
 ON_MOD_LOAD() {
     logger->SetTag("MixedGoods");
-    Events::drawHudEvent += Draw;
+    ImGui_ImplRenderWare_Init(Draw);
     Events::gameProcessEvent += Tick;
     Events::reInitGameEvent += Reset;
     Events::initGameEvent += Reset;
