@@ -1,8 +1,24 @@
 // No Dismemberment - AML plugin for GTA San Andreas (classic mobile)
 #include <mod/amlmod.h>
-#include <android/log.h>
+#include <stdio.h>
+#include <stdarg.h>
 
-#define LOG(...) __android_log_print(ANDROID_LOG_INFO, "NoDismember", __VA_ARGS__)
+static void LOG(const char* fmt, ...)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/NoDismember.txt", aml->GetAndroidDataPath());
+
+    FILE* f = fopen(path, "a");
+    if (!f) return;
+
+    va_list args;
+    va_start(args, fmt);
+    vfprintf(f, fmt, args);
+    va_end(args);
+
+    fputc('\n', f);
+    fclose(f);
+}
 
 MYMOD(net.yourname.nodismember, NoDismember, 1.0, YourName)
 
@@ -15,6 +31,8 @@ DECL_HOOKv(RemoveBodyPart, void* ped, int boneId, char direction)
 
 extern "C" void OnModLoad()
 {
+    LOG("--- plugin loaded ---");
+
     void* hGTASA = aml->GetLibHandle("libGTASA.so");
     if (!hGTASA)
     {
